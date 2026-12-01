@@ -1,0 +1,1214 @@
+// =============================================================================
+// J K Steel Strips LLP — Inventory, Warehouse, Operations & Company Database
+// PostgreSQL schema. Weights are stored in kilograms as NUMERIC(14,3).
+// Additional database-level guarantees (CHECK constraints, partial unique
+// indexes, immutability triggers) live in prisma/migrations/*_integrity/.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------------------------------
+// Identity & access
+// ----------------------------------------------------------------------------
+
+model Role {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  permissions String[] // permission keys, e.g. "dispatch.confirm" — see src/lib/permissions.ts
+  isSystem    Boolean  @default(false)
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  name               String
+  passwordHash       String
+  roleId             String
+  role               Role      @relation(fields: [roleId], references: [id])
+  phone              String?
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(false)
+  lastLoginAt        DateTime?
+  failedLogins       Int       @default(0)
+  lockedUntil        DateTime?
+  sessionVersion     Int       @default(1) // bump to invalidate existing sessions
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  movements StockMovement[]
+  auditLogs AuditLog[]
+}
+
+// ----------------------------------------------------------------------------
+// Configuration
+// ----------------------------------------------------------------------------
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+/// Atomic document numbering (GRN, SO, coil IDs...). Incremented with UPDATE ... RETURNING.
+model NumberSequence {
+  key       String   @id // e.g. "GRN", "COIL:TAL"
+  next      Int      @default(1)
+  updatedAt DateTime @updatedAt
+}
+
+model Unit {
+  id         String   @id @default(cuid())
+  code       String   @unique // KG, MT, PCS, MTR, NOS
+  name       String
+  kind       String   @default("WEIGHT") // WEIGHT | COUNT | LENGTH | AREA
+  toKgFactor Decimal? @db.Decimal(14, 6) // for weight units, conversion to kg
+  isActive   Boolean  @default(true)
+}
+
+model Grade {
+  id          String   @id @default(cuid())
+  code        String // e.g. DX51D, SPCC, IS 513 CR2
+  standard    String? // EN 10346, JIS G3141 ...
+  family      String? // CR, GI, GA, SS ...
+  description String?
+  isActive    Boolean  @default(true)
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@unique([code, standard])
+}
+
+// ----------------------------------------------------------------------------
+// Product catalogue: Category -> Subcategory -> Product -> Specification -> Coil
+// ----------------------------------------------------------------------------
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String
+  code        String     @unique
+  description String?
+  parentId    String?
+  parent      Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryTree")
+  sortOrder   Int        @default(0)
+  isActive    Boolean    @default(true)
+  hsnCode     String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  attributes          CategoryAttribute[]
+  productsAsCategory  Product[]           @relation("ProductCategory")
+  productsAsSubcateg  Product[]           @relation("ProductSubcategory")
+
+  @@index([parentId])
+}
+
+enum AttributeType {
+  TEXT
+  NUMBER
+  SELECT
+  BOOLEAN
+  DATE
+}
+
+enum AttributeScope {
+  PRODUCT // value fixed per product (e.g. coating standard)
+  COIL // value captured per physical coil (e.g. heat no, actual coating)
+}
+
+model AttributeDefinition {
+  id          String          @id @default(cuid())
+  code        String          @unique
+  label       String
+  dataType    AttributeType   @default(TEXT)
+  unit        String?
+  options     String[]
+  description String?
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+
+  categories    CategoryAttribute[]
+  productValues ProductAttributeValue[]
+  coilValues    CoilAttributeValue[]
+}
+
+model CategoryAttribute {
+  id          String              @id @default(cuid())
+  categoryId  String
+  category    Category            @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  attributeId String
+  attribute   AttributeDefinition @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  scope       AttributeScope      @default(PRODUCT)
+  isRequired  Boolean             @default(false)
+  sortOrder   Int                 @default(0)
+
+  @@unique([categoryId, attributeId])
+}
+
+enum ProductForm {
+  COIL
+  SLIT_COIL
+  SHEET
+  STRIP
+  TAPE
+  PLATE
+  OTHER
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+model Product {
+  id                  String       @id @default(cuid())
+  sku                 String       @unique
+  name                String
+  description         String?
+  categoryId          String
+  category            Category     @relation("ProductCategory", fields: [categoryId], references: [id])
+  subcategoryId       String?
+  subcategory         Category?    @relation("ProductSubcategory", fields: [subcategoryId], references: [id])
+  form                ProductForm  @default(COIL)
+  materialType        String? // e.g. Carbon steel, Stainless steel
+  steelFamily         String? // CR, HR, GI, GA, AZ, AL, SS ...
+  grade               String?
+  standard            String?
+  baseMetal           String? // CR / HR base
+  coatingType         String? // Zinc, Zn-Fe, Al-Zn, Al-Si, ZAM ...
+  coatingWeight       String? // Z275, AZ150, ZF100, 60 GSM
+  surfaceFinish       String?
+  thicknessMm         Decimal?     @db.Decimal(8, 3)
+  widthMm             Decimal?     @db.Decimal(9, 2)
+  lengthMm            Decimal?     @db.Decimal(10, 2)
+  innerDiameterMm     Decimal?     @db.Decimal(8, 2)
+  outerDiameterMm     Decimal?     @db.Decimal(8, 2)
+  packaging           String?
+  uom                 String       @default("KG")
+  secondaryUom        String?
+  hsnCode             String?
+  barcode             String?      @unique
+  preferredSupplierId String?
+  preferredSupplier   Supplier?    @relation(fields: [preferredSupplierId], references: [id])
+  preferredMillId     String?
+  preferredMill       Mill?        @relation(fields: [preferredMillId], references: [id])
+  defaultWarehouseId  String?
+  defaultWarehouse    Warehouse?   @relation(fields: [defaultWarehouseId], references: [id])
+  reorderLevelKg      Decimal?     @db.Decimal(14, 3)
+  minStockKg          Decimal?     @db.Decimal(14, 3)
+  maxStockKg          Decimal?     @db.Decimal(14, 3)
+  standardCostPerKg   Decimal?     @db.Decimal(12, 2)
+  notes               String?
+  status              RecordStatus @default(ACTIVE)
+  isDemo              Boolean      @default(false)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  attributeValues ProductAttributeValue[]
+  coils           InventoryCoil[]
+  poItems         PurchaseOrderItem[]
+  soItems         SalesOrderItem[]
+  grnItems        GRNItem[]
+
+  @@index([categoryId])
+  @@index([subcategoryId])
+  @@index([grade])
+}
+
+model ProductAttributeValue {
+  id          String              @id @default(cuid())
+  productId   String
+  product     Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attributeId String
+  attribute   AttributeDefinition @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  value       String
+
+  @@unique([productId, attributeId])
+}
+
+// ----------------------------------------------------------------------------
+// Warehouses & locations
+// ----------------------------------------------------------------------------
+
+model Warehouse {
+  id        String       @id @default(cuid())
+  code      String       @unique // short code used in coil IDs, e.g. TAL
+  name      String
+  address   String?
+  city      String?
+  state     String?
+  gstin     String?
+  isActive  Boolean      @default(true)
+  isDemo    Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  locations        Location[]
+  coils            InventoryCoil[]
+  products         Product[]
+  movements        StockMovement[]
+  grns             GRN[]
+  purchaseOrders   PurchaseOrder[]
+  salesOrders      SalesOrder[]
+  dispatches       Dispatch[]
+  processingJobs   ProcessingJob[]
+  transfersFrom    StockTransfer[] @relation("TransferFrom")
+  transfersTo      StockTransfer[] @relation("TransferTo")
+}
+
+enum LocationType {
+  ZONE
+  BAY
+  RACK
+  SHELF
+  COIL_SLOT
+  YARD
+  STAGING
+  OTHER
+}
+
+model Location {
+  id          String       @id @default(cuid())
+  warehouseId String
+  warehouse   Warehouse    @relation(fields: [warehouseId], references: [id])
+  parentId    String?
+  parent      Location?    @relation("LocationTree", fields: [parentId], references: [id])
+  children    Location[]   @relation("LocationTree")
+  code        String
+  name        String
+  type        LocationType @default(BAY)
+  capacityKg  Decimal?     @db.Decimal(14, 3)
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+
+  coils InventoryCoil[]
+
+  @@unique([warehouseId, code])
+}
+
+// ----------------------------------------------------------------------------
+// Parties
+// ----------------------------------------------------------------------------
+
+model Supplier {
+  id            String       @id @default(cuid())
+  code          String       @unique
+  name          String
+  gstin         String?
+  address       String?
+  city          String?
+  state         String?
+  country       String       @default("India")
+  contactPerson String?
+  phone         String?
+  email         String?
+  paymentTerms  String?
+  productsNote  String?
+  notes         String?
+  status        RecordStatus @default(ACTIVE)
+  isDemo        Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  mills          SupplierMill[]
+  products       Product[]
+  purchaseOrders PurchaseOrder[]
+  grns           GRN[]
+  coils          InventoryCoil[]
+  returns        Return[]
+}
+
+model Mill {
+  id        String       @id @default(cuid())
+  code      String       @unique
+  name      String // e.g. producing steel mill
+  country   String?
+  notes     String?
+  status    RecordStatus @default(ACTIVE)
+  isDemo    Boolean      @default(false)
+  createdAt DateTime     @default(now())
+
+  suppliers SupplierMill[]
+  products  Product[]
+  coils     InventoryCoil[]
+}
+
+model SupplierMill {
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  millId     String
+  mill       Mill     @relation(fields: [millId], references: [id], onDelete: Cascade)
+
+  @@id([supplierId, millId])
+}
+
+model Customer {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  name           String
+  gstin          String?
+  billingAddress String?
+  state          String?
+  country        String       @default("India")
+  contactPerson  String?
+  phone          String?
+  email          String?
+  paymentTerms   String?
+  notes          String?
+  status         RecordStatus @default(ACTIVE)
+  isDemo         Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  addresses   CustomerAddress[]
+  salesOrders SalesOrder[]
+  dispatches  Dispatch[]
+  invoices    Invoice[]
+  returns     Return[]
+
+  @@index([gstin])
+}
+
+model CustomerAddress {
+  id         String   @id @default(cuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  label      String
+  address    String
+  city       String?
+  state      String?
+  pincode    String?
+  gstin      String? // for consignee GSTIN if different
+  isDefault  Boolean  @default(false)
+}
+
+// ----------------------------------------------------------------------------
+// Physical inventory — one row per physical coil / bundle / pack
+// ----------------------------------------------------------------------------
+
+enum CoilStatus {
+  AVAILABLE
+  RESERVED
+  IN_PROCESSING
+  PARTIALLY_CONSUMED
+  IN_TRANSIT
+  DISPATCHED
+  CONSUMED
+  QUARANTINED
+  QUALITY_HOLD
+  DAMAGED
+  RETURNED
+  ARCHIVED
+}
+
+enum QualityStatus {
+  OK
+  PENDING_INSPECTION
+  HOLD
+  REJECTED
+}
+
+model InventoryCoil {
+  id                    String         @id @default(cuid())
+  coilNo                String         @unique // human-readable Coil ID, e.g. JK-TAL-000001
+  productId             String
+  product               Product        @relation(fields: [productId], references: [id])
+  grade                 String?
+  thicknessMm           Decimal?       @db.Decimal(8, 3)
+  widthMm               Decimal?       @db.Decimal(9, 2)
+  lengthMm              Decimal?       @db.Decimal(10, 2)
+  coating               String?
+  surfaceFinish         String?
+  innerDiameterMm       Decimal?       @db.Decimal(8, 2)
+  outerDiameterMm       Decimal?       @db.Decimal(8, 2)
+  pieces                Int? // for sheet bundles
+  originalWeightKg      Decimal        @db.Decimal(14, 3)
+  currentWeightKg       Decimal        @db.Decimal(14, 3)
+  reservedWeightKg      Decimal        @default(0) @db.Decimal(14, 3)
+  status                CoilStatus     @default(AVAILABLE)
+  qualityStatus         QualityStatus  @default(OK)
+  warehouseId           String
+  warehouse             Warehouse      @relation(fields: [warehouseId], references: [id])
+  locationId            String?
+  location              Location?      @relation(fields: [locationId], references: [id])
+  supplierId            String?
+  supplier              Supplier?      @relation(fields: [supplierId], references: [id])
+  millId                String?
+  mill                  Mill?          @relation(fields: [millId], references: [id])
+  purchaseOrderId       String?
+  purchaseOrder         PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  grnItemId             String?        @unique
+  grnItem               GRNItem?       @relation(fields: [grnItemId], references: [id])
+  supplierInvoiceNo     String?
+  supplierCoilNo        String?
+  heatNo                String?
+  batchNo               String?
+  lotNo                 String?
+  parentCoilId          String?
+  parentCoil            InventoryCoil? @relation("CoilGenealogy", fields: [parentCoilId], references: [id])
+  childCoils            InventoryCoil[] @relation("CoilGenealogy")
+  sourceJobId           String?
+  sourceJob             ProcessingJob? @relation("JobOutputCoils", fields: [sourceJobId], references: [id])
+  receivedAt            DateTime       @default(now())
+  costPerKg             Decimal?       @db.Decimal(12, 2)
+  isOpeningStock        Boolean        @default(false)
+  isDemo                Boolean        @default(false)
+  remarks               String?
+  version               Int            @default(0)
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  attributeValues  CoilAttributeValue[]
+  movements        StockMovement[]
+  reservations     StockReservation[]
+  dispatchItems    DispatchItem[]
+  processingInputs ProcessingInput[]
+  processingOutput ProcessingOutput?
+  transferItems    StockTransferItem[]
+  adjustments      StockAdjustment[]
+  returnItems      ReturnItem[]
+
+  @@index([productId])
+  @@index([warehouseId, status])
+  @@index([status])
+  @@index([grade])
+  @@index([thicknessMm, widthMm])
+  @@index([parentCoilId])
+  @@index([receivedAt])
+}
+
+model CoilAttributeValue {
+  id          String              @id @default(cuid())
+  coilId      String
+  coil        InventoryCoil       @relation(fields: [coilId], references: [id], onDelete: Cascade)
+  attributeId String
+  attribute   AttributeDefinition @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  value       String
+
+  @@unique([coilId, attributeId])
+}
+
+enum MovementType {
+  INWARD
+  OPENING_STOCK
+  OUTWARD
+  RESERVATION
+  RESERVATION_RELEASE
+  TRANSFER_OUT
+  TRANSFER_IN
+  PROCESSING_CONSUMPTION
+  PROCESSING_OUTPUT
+  RETURN_IN
+  RETURN_OUT
+  ADJUSTMENT
+  SCRAP
+  STATUS_CHANGE
+  LOCATION_CHANGE
+  CORRECTION
+}
+
+/// Immutable ledger. UPDATE/DELETE are blocked by a database trigger.
+model StockMovement {
+  id                  String        @id @default(cuid())
+  seq                 BigInt        @default(autoincrement()) @unique
+  type                MovementType
+  coilId              String?
+  coil                InventoryCoil? @relation(fields: [coilId], references: [id])
+  productId           String?
+  warehouseId         String?
+  warehouse           Warehouse?    @relation(fields: [warehouseId], references: [id])
+  locationId          String?
+  quantityKg          Decimal       @db.Decimal(14, 3) // signed change to physical weight (0 for reservation-only moves)
+  beforeWeightKg      Decimal?      @db.Decimal(14, 3)
+  afterWeightKg       Decimal?      @db.Decimal(14, 3)
+  beforeReservedKg    Decimal?      @db.Decimal(14, 3)
+  afterReservedKg     Decimal?      @db.Decimal(14, 3)
+  beforeStatus        String?
+  afterStatus         String?
+  refType             String? // GRN, DISPATCH, PROCESSING, TRANSFER, ADJUSTMENT, RETURN, RESERVATION
+  refId               String?
+  refNo               String?
+  documentRef         String?
+  notes               String?
+  userId              String?
+  user                User?         @relation(fields: [userId], references: [id])
+  createdAt           DateTime      @default(now())
+
+  @@index([coilId, createdAt])
+  @@index([type, createdAt])
+  @@index([warehouseId, createdAt])
+  @@index([refType, refId])
+  @@index([createdAt])
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CONSUMED
+  RELEASED
+}
+
+model StockReservation {
+  id               String            @id @default(cuid())
+  coilId           String
+  coil             InventoryCoil     @relation(fields: [coilId], references: [id])
+  salesOrderId     String
+  salesOrder       SalesOrder        @relation(fields: [salesOrderId], references: [id])
+  salesOrderItemId String?
+  salesOrderItem   SalesOrderItem?   @relation(fields: [salesOrderItemId], references: [id])
+  weightKg         Decimal           @db.Decimal(14, 3)
+  status           ReservationStatus @default(ACTIVE)
+  notes            String?
+  reservedById     String?
+  reservedAt       DateTime          @default(now())
+  releasedAt       DateTime?
+  releasedById     String?
+  releaseReason    String?
+
+  @@index([coilId, status])
+  @@index([salesOrderId, status])
+}
+
+// ----------------------------------------------------------------------------
+// Purchasing & inward
+// ----------------------------------------------------------------------------
+
+enum POStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id                  String       @id @default(cuid())
+  poNo                String       @unique
+  supplierId          String
+  supplier            Supplier     @relation(fields: [supplierId], references: [id])
+  orderDate           DateTime     @default(now())
+  expectedDate        DateTime?
+  warehouseId         String?
+  warehouse           Warehouse?   @relation(fields: [warehouseId], references: [id])
+  status              POStatus     @default(DRAFT)
+  supplierRef         String?
+  remarks             String?
+  isDemo              Boolean      @default(false)
+  createdById         String?
+  approvedById        String?
+  approvedAt          DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  items PurchaseOrderItem[]
+  grns  GRN[]
+  coils InventoryCoil[]
+}
+
+model PurchaseOrderItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  productId       String
+  product         Product       @relation(fields: [productId], references: [id])
+  grade           String?
+  thicknessMm     Decimal?      @db.Decimal(8, 3)
+  widthMm         Decimal?      @db.Decimal(9, 2)
+  lengthMm        Decimal?      @db.Decimal(10, 2)
+  coating         String?
+  quantityCoils   Int?
+  orderedWeightKg Decimal       @db.Decimal(14, 3)
+  receivedWeightKg Decimal      @default(0) @db.Decimal(14, 3)
+  ratePerKg       Decimal?      @db.Decimal(12, 2)
+  tolerancePct    Decimal       @default(5) @db.Decimal(5, 2) // receipt within (100-tol)% counts as complete
+  remarks         String?
+
+  grnItems GRNItem[]
+}
+
+enum InwardType {
+  PURCHASE_RECEIPT
+  DIRECT_INWARD
+  OPENING_STOCK
+  CUSTOMER_RETURN
+  TRANSFER_IN
+  PROCESSED_RECEIPT
+  JOB_WORK_RECEIPT
+  OTHER
+}
+
+enum DocStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+model GRN {
+  id               String        @id @default(cuid())
+  grnNo            String        @unique
+  inwardType       InwardType    @default(PURCHASE_RECEIPT)
+  status           DocStatus     @default(DRAFT)
+  supplierId       String?
+  supplier         Supplier?     @relation(fields: [supplierId], references: [id])
+  purchaseOrderId  String?
+  purchaseOrder    PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  warehouseId      String
+  warehouse        Warehouse     @relation(fields: [warehouseId], references: [id])
+  receivedAt       DateTime      @default(now())
+  invoiceNo        String?
+  invoiceDate      DateTime?
+  challanNo        String?
+  vehicleNo        String?
+  transporter      String?
+  ewayBillNo       String?
+  remarks          String?
+  isDemo           Boolean       @default(false)
+  createdById      String?
+  confirmedById    String?
+  confirmedAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  items GRNItem[]
+
+  @@index([supplierId])
+  @@index([receivedAt])
+}
+
+model GRNItem {
+  id                  String             @id @default(cuid())
+  grnId               String
+  grn                 GRN                @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  purchaseOrderItemId String?
+  purchaseOrderItem   PurchaseOrderItem? @relation(fields: [purchaseOrderItemId], references: [id])
+  productId           String
+  product             Product            @relation(fields: [productId], references: [id])
+  coilNo              String? // pre-assigned / manual Coil ID; generated on confirm if empty
+  supplierCoilNo      String?
+  millId              String?
+  heatNo              String?
+  batchNo             String?
+  grade               String?
+  thicknessMm         Decimal?           @db.Decimal(8, 3)
+  widthMm             Decimal?           @db.Decimal(9, 2)
+  lengthMm            Decimal?           @db.Decimal(10, 2)
+  coating             String?
+  pieces              Int?
+  invoiceWeightKg     Decimal?           @db.Decimal(14, 3)
+  actualWeightKg      Decimal            @db.Decimal(14, 3)
+  costPerKg           Decimal?           @db.Decimal(12, 2)
+  locationId          String?
+  qualityStatus       QualityStatus      @default(OK)
+  remarks             String?
+
+  coil InventoryCoil?
+}
+
+// ----------------------------------------------------------------------------
+// Sales & outward
+// ----------------------------------------------------------------------------
+
+enum SOStatus {
+  DRAFT
+  PENDING_APPROVAL
+  CONFIRMED
+  PENDING_ALLOCATION
+  PARTIALLY_ALLOCATED
+  ALLOCATED
+  PARTIALLY_DISPATCHED
+  DISPATCHED
+  COMPLETED
+  CANCELLED
+}
+
+model SalesOrder {
+  id                 String     @id @default(cuid())
+  soNo               String     @unique
+  customerId         String
+  customer           Customer   @relation(fields: [customerId], references: [id])
+  customerGstin      String?
+  orderDate          DateTime   @default(now())
+  customerPoNo       String?
+  warehouseId        String?
+  warehouse          Warehouse? @relation(fields: [warehouseId], references: [id])
+  deliveryAddress    String?
+  deliveryNotes      String?
+  expectedDispatch   DateTime?
+  status             SOStatus   @default(DRAFT)
+  remarks            String?
+  isDemo             Boolean    @default(false)
+  createdById        String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  items        SalesOrderItem[]
+  reservations StockReservation[]
+  dispatches   Dispatch[]
+  invoices     Invoice[]
+  eWayBills    EWayBill[]
+}
+
+model SalesOrderItem {
+  id                 String     @id @default(cuid())
+  salesOrderId       String
+  salesOrder         SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  productId          String
+  product            Product    @relation(fields: [productId], references: [id])
+  grade              String?
+  thicknessMm        Decimal?   @db.Decimal(8, 3)
+  widthMm            Decimal?   @db.Decimal(9, 2)
+  lengthMm           Decimal?   @db.Decimal(10, 2)
+  coating            String?
+  orderedWeightKg    Decimal    @db.Decimal(14, 3)
+  dispatchedWeightKg Decimal    @default(0) @db.Decimal(14, 3)
+  ratePerKg          Decimal?   @db.Decimal(12, 2)
+  tolerancePct       Decimal    @default(5) @db.Decimal(5, 2)
+  remarks            String?
+
+  reservations  StockReservation[]
+  dispatchItems DispatchItem[]
+}
+
+model Invoice {
+  id           String      @id @default(cuid())
+  invoiceNo    String      @unique
+  invoiceDate  DateTime
+  customerId   String?
+  customer     Customer?   @relation(fields: [customerId], references: [id])
+  salesOrderId String?
+  salesOrder   SalesOrder? @relation(fields: [salesOrderId], references: [id])
+  taxableValue Decimal?    @db.Decimal(14, 2)
+  totalValue   Decimal?    @db.Decimal(14, 2)
+  remarks      String?
+  createdAt    DateTime    @default(now())
+
+  dispatches Dispatch[]
+}
+
+enum DispatchStatus {
+  DRAFT
+  READY // items selected & verified, awaiting confirmation
+  CONFIRMED
+  CANCELLED
+}
+
+model Dispatch {
+  id               String         @id @default(cuid())
+  dispatchNo       String         @unique
+  salesOrderId     String?
+  salesOrder       SalesOrder?    @relation(fields: [salesOrderId], references: [id])
+  customerId       String
+  customer         Customer       @relation(fields: [customerId], references: [id])
+  warehouseId      String
+  warehouse        Warehouse      @relation(fields: [warehouseId], references: [id])
+  status           DispatchStatus @default(DRAFT)
+  dispatchDate     DateTime       @default(now())
+  vehicleNo        String?
+  transporter      String?
+  lrNo             String?
+  challanNo        String?
+  invoiceId        String?
+  invoice          Invoice?       @relation(fields: [invoiceId], references: [id])
+  invoiceNo        String?
+  invoiceDate      DateTime?
+  deliveryAddress  String?
+  ewayBillId       String?        @unique
+  ewayBill         EWayBill?      @relation(fields: [ewayBillId], references: [id])
+  remarks          String?
+  isDemo           Boolean        @default(false)
+  createdById      String?
+  confirmedById    String?
+  confirmedAt      DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  items DispatchItem[]
+
+  @@index([customerId])
+  @@index([status])
+}
+
+model DispatchItem {
+  id               String          @id @default(cuid())
+  dispatchId       String
+  dispatch         Dispatch        @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  coilId           String
+  coil             InventoryCoil   @relation(fields: [coilId], references: [id])
+  salesOrderItemId String?
+  salesOrderItem   SalesOrderItem? @relation(fields: [salesOrderItemId], references: [id])
+  plannedWeightKg  Decimal         @db.Decimal(14, 3)
+  actualWeightKg   Decimal?        @db.Decimal(14, 3) // weighbridge / actual dispatched weight
+  remarks          String?
+
+  @@unique([dispatchId, coilId])
+}
+
+// ----------------------------------------------------------------------------
+// E-Way Bills
+// ----------------------------------------------------------------------------
+
+enum EWayBillStatus {
+  UPLOADED
+  EXTRACTION_FAILED
+  PENDING_VERIFICATION
+  MATCHED
+  MISMATCHED
+  DUPLICATE
+  CONFIRMED
+  REJECTED
+}
+
+model EWayBill {
+  id                String         @id @default(cuid())
+  ewbNo             String? // 12-digit E-Way Bill number (may be null until extracted)
+  status            EWayBillStatus @default(UPLOADED)
+  ewbDate           DateTime?
+  validUntil        DateTime?
+  fromGstin         String?
+  fromName          String?
+  toGstin           String?
+  toName            String?
+  invoiceNo         String?
+  invoiceDate       DateTime?
+  challanNo         String?
+  transporterName   String?
+  transporterId     String?
+  vehicleNo         String?
+  totalValue        Decimal?       @db.Decimal(14, 2)
+  totalQuantity     Decimal?       @db.Decimal(14, 3)
+  quantityUnit      String?
+  extractionMethod  String? // pdf-text | ocr | llm | manual
+  extractionConfidence Decimal?    @db.Decimal(5, 2)
+  fieldConfidence   Json? // { field: 0..1 }
+  extractedData     Json? // raw structured extraction as returned
+  rawText           String?
+  validationIssues  Json? // [{ code, severity, message }]
+  matchScore        Decimal?       @db.Decimal(5, 2)
+  salesOrderId      String?
+  salesOrder        SalesOrder?    @relation(fields: [salesOrderId], references: [id])
+  duplicateOfId     String?
+  documentId        String?
+  uploadedById      String?
+  verifiedById      String?
+  verifiedAt        DateTime?
+  rejectedReason    String?
+  isDemo            Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  items    EWayBillItem[]
+  dispatch Dispatch?
+
+  @@index([ewbNo])
+  @@index([status])
+  @@index([invoiceNo])
+}
+
+model EWayBillItem {
+  id                  String   @id @default(cuid())
+  eWayBillId          String
+  eWayBill            EWayBill @relation(fields: [eWayBillId], references: [id], onDelete: Cascade)
+  lineNo              Int
+  hsnCode             String?
+  description         String?
+  quantity            Decimal? @db.Decimal(14, 3)
+  unit                String?
+  taxableValue        Decimal? @db.Decimal(14, 2)
+  taxRate             String?
+  matchedSoItemId     String?
+  matchStatus         String? // MATCHED | MISMATCH | UNMATCHED
+  matchNotes          String?
+}
+
+// ----------------------------------------------------------------------------
+// Processing (slitting, cut-to-length, trimming...)
+// ----------------------------------------------------------------------------
+
+enum ProcessType {
+  SLITTING
+  CUT_TO_LENGTH
+  TRIMMING
+  OTHER
+}
+
+enum JobStatus {
+  DRAFT
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model ProcessingJob {
+  id            String      @id @default(cuid())
+  jobNo         String      @unique
+  processType   ProcessType
+  status        JobStatus   @default(DRAFT)
+  warehouseId   String
+  warehouse     Warehouse   @relation(fields: [warehouseId], references: [id])
+  machine       String?
+  operator      String?
+  plannedDate   DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  plan          Json? // intended output: [{widthMm, count, lengthMm}]
+  salesOrderId  String?
+  remarks       String?
+  lossKg        Decimal?    @db.Decimal(14, 3)
+  isDemo        Boolean     @default(false)
+  createdById   String?
+  completedById String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  inputs      ProcessingInput[]
+  outputs     ProcessingOutput[]
+  scrap       ScrapRecord[]
+  outputCoils InventoryCoil[]   @relation("JobOutputCoils")
+}
+
+model ProcessingInput {
+  id               String        @id @default(cuid())
+  jobId            String
+  job              ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  coilId           String
+  coil             InventoryCoil @relation(fields: [coilId], references: [id])
+  plannedWeightKg  Decimal       @db.Decimal(14, 3)
+  consumedWeightKg Decimal?      @db.Decimal(14, 3)
+  weightBeforeKg   Decimal?      @db.Decimal(14, 3)
+
+  @@unique([jobId, coilId])
+}
+
+model ProcessingOutput {
+  id          String         @id @default(cuid())
+  jobId       String
+  job         ProcessingJob  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  coilId      String?        @unique
+  coil        InventoryCoil? @relation(fields: [coilId], references: [id])
+  productId   String?
+  thicknessMm Decimal?       @db.Decimal(8, 3)
+  widthMm     Decimal?       @db.Decimal(9, 2)
+  lengthMm    Decimal?       @db.Decimal(10, 2)
+  pieces      Int?
+  weightKg    Decimal        @db.Decimal(14, 3)
+  locationId  String?
+  isResidual  Boolean        @default(false)
+}
+
+model ScrapRecord {
+  id        String         @id @default(cuid())
+  jobId     String?
+  job       ProcessingJob? @relation(fields: [jobId], references: [id])
+  coilId    String?
+  scrapType String // EDGE_TRIM | END_CUT | DAMAGE | OTHER
+  weightKg  Decimal        @db.Decimal(14, 3)
+  warehouseId String?
+  notes     String?
+  createdById String?
+  createdAt DateTime       @default(now())
+}
+
+// ----------------------------------------------------------------------------
+// Transfers, adjustments, returns
+// ----------------------------------------------------------------------------
+
+enum TransferStatus {
+  REQUESTED
+  IN_TRANSIT
+  COMPLETED
+  CANCELLED
+}
+
+model StockTransfer {
+  id              String         @id @default(cuid())
+  transferNo      String         @unique
+  fromWarehouseId String
+  fromWarehouse   Warehouse      @relation("TransferFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouseId   String
+  toWarehouse     Warehouse      @relation("TransferTo", fields: [toWarehouseId], references: [id])
+  status          TransferStatus @default(REQUESTED)
+  vehicleNo       String?
+  remarks         String?
+  requestedById   String?
+  dispatchedById  String?
+  dispatchedAt    DateTime?
+  receivedById    String?
+  receivedAt      DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  items StockTransferItem[]
+}
+
+model StockTransferItem {
+  id             String        @id @default(cuid())
+  transferId     String
+  transfer       StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  coilId         String
+  coil           InventoryCoil @relation(fields: [coilId], references: [id])
+  weightKg       Decimal       @db.Decimal(14, 3)
+  fromLocationId String?
+  toLocationId   String?
+  statusBefore   CoilStatus?
+
+  @@unique([transferId, coilId])
+  @@index([coilId])
+}
+
+enum AdjustmentReason {
+  WEIGHT_CORRECTION
+  DAMAGED
+  MISSING
+  SCRAP
+  PHYSICAL_RECONCILIATION
+  QUALITY_CHANGE
+  OTHER
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model StockAdjustment {
+  id             String           @id @default(cuid())
+  adjustmentNo   String           @unique
+  coilId         String
+  coil           InventoryCoil    @relation(fields: [coilId], references: [id])
+  reason         AdjustmentReason
+  reasonNote     String
+  oldWeightKg    Decimal          @db.Decimal(14, 3)
+  newWeightKg    Decimal          @db.Decimal(14, 3)
+  oldStatus      CoilStatus
+  newStatus      CoilStatus?
+  status         ApprovalStatus   @default(PENDING)
+  requestedById  String
+  approvedById   String?
+  decidedAt      DateTime?
+  decisionNote   String?
+  createdAt      DateTime         @default(now())
+}
+
+enum ReturnType {
+  CUSTOMER_RETURN
+  SUPPLIER_RETURN
+}
+
+enum ReturnStatus {
+  DRAFT
+  RECEIVED // customer return received, pending inspection
+  INSPECTED
+  DISPATCHED // supplier return sent back
+  CANCELLED
+}
+
+model Return {
+  id          String       @id @default(cuid())
+  returnNo    String       @unique
+  type        ReturnType
+  status      ReturnStatus @default(DRAFT)
+  customerId  String?
+  customer    Customer?    @relation(fields: [customerId], references: [id])
+  supplierId  String?
+  supplier    Supplier?    @relation(fields: [supplierId], references: [id])
+  dispatchId  String?
+  reason      String
+  vehicleNo   String?
+  documentRef String?
+  remarks     String?
+  createdById String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  items ReturnItem[]
+}
+
+model ReturnItem {
+  id            String        @id @default(cuid())
+  returnId      String
+  return        Return        @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  coilId        String
+  coil          InventoryCoil @relation(fields: [coilId], references: [id])
+  weightKg      Decimal       @db.Decimal(14, 3)
+  condition     String? // GOOD | DAMAGED | REJECTED
+  inspectionNote String?
+}
+
+// ----------------------------------------------------------------------------
+// Documents, notifications, audit
+// ----------------------------------------------------------------------------
+
+model Document {
+  id           String   @id @default(cuid())
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  storageKey   String   @unique // relative path inside STORAGE_DIR (never public)
+  docType      String // EWAY_BILL, INVOICE, MTC, CHALLAN, PO, GRN, OTHER ...
+  entityType   String? // COIL, GRN, PO, SO, DISPATCH, EWAY_BILL, PROCESSING, CUSTOMER, SUPPLIER
+  entityId     String?
+  title        String?
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([sha256])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String?
+  kind      String
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+/// Immutable audit trail. UPDATE/DELETE are blocked by a database trigger.
+model AuditLog {
+  id         String   @id @default(cuid())
+  seq        BigInt   @default(autoincrement()) @unique
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String // e.g. dispatch.confirm
+  entityType String
+  entityId   String?
+  summary    String?
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model ImportBatch {
+  id          String   @id @default(cuid())
+  kind        String // PRODUCTS, OPENING_STOCK, CUSTOMERS, SUPPLIERS
+  fileName    String
+  rowCount    Int
+  okCount     Int
+  errorCount  Int
+  errors      Json?
+  createdById String?
+  createdAt   DateTime @default(now())
+}

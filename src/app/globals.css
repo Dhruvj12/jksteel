@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+/* ═══════════════════════════════════════════════════════════
+   THE THEME — J K Steel, built on the BSS Sales Cultivator system
+
+   Light, airy and high-contrast. Everything the user touches — a card,
+   a button, a field — is a solid white shape with a two-pixel outline
+   and a navy lip beneath it, so the surface feels tactile instead of
+   faint. Colour is carried by the navy (#053874); weight is carried by
+   the black outline, never by grey fills. Light blue (#b3d4fc) is the
+   soft tint for hovers, selections and dropdown edges. Body text is
+   black: hierarchy comes from size and weight, not faded grey.
+
+   One font everywhere: Inter. Numbers use Inter's tabular figures.
+   ═══════════════════════════════════════════════════════════ */
+@theme {
+  --font-sans: var(--font-inter), "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-sans); /* deliberately the same font: no second typeface anywhere */
+
+  /* Paper */
+  --color-canvas: #ffffff;
+  --color-surface: #ffffff;
+  --color-subtle: #f5f6f8;       /* light grey fill (BSS muted 96%) */
+  --color-hover: #eef4fd;        /* the faintest light-blue wash */
+  --color-line: #e0e0e0;         /* soft outline for dividers & rows (BSS ink-soft 88%) */
+  --color-line-strong: #c4c4c4;
+
+  /* Text: black, with one dark grey for secondary text and grey only for placeholders */
+  --color-ink: #111111;          /* also the outline colour of cards and buttons */
+  --color-ink-2: #1f1f1f;
+  --color-muted: #3d3d3d;
+  --color-faint: #8a8f98;
+
+  /* Brand */
+  --color-accent: #053874;       /* navy: primary buttons, lip, icons, active sub-item */
+  --color-accent-hover: #042c5c;
+  --color-accent-deep: #021f42;  /* the darker lip under a primary button */
+  --color-accent-soft: #b3d4fc;  /* light blue */
+  --color-accent-tint: #e8f1fe;  /* light blue at low strength, for large fills */
+  --color-accent-ink: #053874;
+
+  /* Status (kept distinct from the brand so meaning never depends on hue alone) */
+  --color-ok: #15803d;
+  --color-ok-soft: #dcfce7;
+  --color-warn: #b45309;
+  --color-warn-soft: #fef3c7;
+  --color-bad: #c81e1e;
+  --color-bad-soft: #fee2e2;
+  --color-info: #053874;
+  --color-info-soft: #e8f1fe;
+  --color-violet: #6d28d9;
+  --color-violet-soft: #ede9fe;
+
+  /* Shape */
+  --radius-card: 16px;
+  --radius-dialog: 16px;
+  --radius-inner: 10px;
+  --radius-control: 11px;
+  /* The navy lip under a card is the signature of the theme */
+  --shadow-card: 0 4px 0 0 #053874;
+  --shadow-lip-sm: 0 3px 0 0 #053874;
+  --shadow-lip-ink: 0 3px 0 0 #111111;
+  --shadow-lip-deep: 0 3px 0 0 #021f42;
+  --shadow-pop: 0 4px 0 0 rgba(5, 56, 116, 0.55), 0 12px 28px -8px rgba(0, 0, 0, 0.28);
+
+  /* Motion: quick, strong ease-out, no bounce */
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-move: cubic-bezier(0.65, 0, 0.35, 1);
+  --animate-fade-in: fade-in 150ms var(--ease-out-strong);
+  --animate-pop-in: pop-in 160ms var(--ease-out-strong);
+  --animate-dialog-in: pop-in 200ms var(--ease-out-strong);
+  --animate-slide-in: slide-in 220ms var(--ease-out-strong);
+  --animate-confirm: confirm-pulse 600ms var(--ease-out-strong);
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pop-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+  @keyframes slide-in { from { transform: translateX(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes confirm-pulse { 0% { box-shadow: 0 0 0 0 rgba(21, 128, 61, 0.45); } 100% { box-shadow: 0 0 0 8px rgba(21, 128, 61, 0); } }
+}
+
+html { font-size: 14px; }
+html, body { background: var(--color-canvas); color: var(--color-ink); }
+body { font-family: var(--font-sans); font-feature-settings: "rlig" 1, "calt" 1, "tnum" 1; -webkit-font-smoothing: antialiased; }
+/* One typeface: even code-like values (Coil IDs, GSTINs) use Inter */
+code, kbd, samp, pre, .font-mono { font-family: var(--font-sans) !important; }
+
+h1, h2, h3 { text-wrap: balance; }
+p, dd, li { text-wrap: pretty; }
+
+::selection { background: var(--color-accent-soft); color: var(--color-ink); }
+
+.num { font-variant-numeric: tabular-nums; }
+
+/* ─── Fields ──────────────────────────────────────────────────
+   Every text box, number box, date box and dropdown gets the same
+   solid outline and the same generous height, wherever it is used. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+textarea,
+select {
+  border-width: 2px;
+  border-color: var(--color-line);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  font-weight: 500;
+}
+input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+textarea:focus,
+select:focus {
+  border-color: var(--color-accent);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(5, 56, 116, 0.14);
+}
+input::placeholder, textarea::placeholder { color: var(--color-faint); font-weight: 400; }
+/* Fields placed inside a composite control (e.g. filter boxes) stay borderless */
+label > input.bare, .bare { border: 0 !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important; }
+
+/* Dropdowns: a soft light-blue edge, a generous curve and a navy chevron */
+select {
+  border-color: #b3d4fc;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2.25rem !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23053874' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.7rem center !important;
+  background-size: 0.9rem !important;
+}
+select:hover:not(:disabled) { border-color: #7fb3f5; }
+select:disabled { opacity: 0.5; cursor: not-allowed; }
+input[type='date']::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.8;
+  /* tints the native picker icon navy */
+  filter: invert(14%) sepia(62%) saturate(3000%) hue-rotate(203deg) brightness(88%) contrast(103%);
+}
+input[type='checkbox'], input[type='radio'] { accent-color: #053874; width: 16px; height: 16px; }
+
+/* ─── Shared component classes ─────────────────────────────── */
+/* The small navy capitals that name a block — "QUOTES SENT", "VIEWING" */
+.eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--color-accent); }
+
+/* Behind a dialog: the page is dimmed and blurred, never tinted */
+dialog::backdrop { background: rgb(0 0 0 / 0.55); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); animation: fade-in 150ms var(--ease-out-strong); }
+dialog[open] { animation: var(--animate-dialog-in); }
+
+/* Masked scroll edges on wide tables */
+.scroll-fade-x[data-left="1"][data-right="1"] { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+.scroll-fade-x[data-left="1"][data-right="0"] { mask-image: linear-gradient(to right, transparent, #000 28px); }
+.scroll-fade-x[data-left="0"][data-right="1"] { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.scroll-fade-y { mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 calc(100% - 10px), transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog[open], dialog::backdrop { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+
+/* Scrollbars */
+* { scrollbar-width: thin; scrollbar-color: #c4c4c4 transparent; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: #c4c4c4; border-radius: 9999px; }
+
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+@media print {
+  * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  .no-print { display: none !important; }
+  body { background: white; }
+}
